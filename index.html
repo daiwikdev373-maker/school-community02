@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<title>School hangout</title>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--ink:#1f1a2b;--soft:#77708a;--line:#eee9f2;--pop:#d6246e}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.5 "Atkinson Hyperlegible",system-ui,sans-serif;padding-bottom:80px}
+header{padding:12px 16px;border-bottom:1px solid var(--line);text-align:center}
+h1{margin:0;font-size:1.2rem;color:var(--pop)}
+main,nav{max-width:560px;margin:auto;padding:8px 16px}
+nav{display:flex;gap:8px;overflow-x:auto}
+nav:empty,#bar:empty{display:none}
+nav button{white-space:nowrap}
+input,textarea,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:12px;padding:9px 12px;background:#fff}
+input,textarea{font-size:16px}
+form input,form textarea{width:100%;margin-bottom:8px}
+textarea{resize:vertical;min-height:70px}
+button{cursor:pointer}
+button.main,button.on{background:var(--pop);border-color:var(--pop);color:#fff}
+article{padding:14px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+article>button{border:0;padding:6px 10px;font-size:14px;color:var(--soft)}
+article>button.on{background:#ffe8f1;color:var(--pop)}
+article>b+button,article>button:first-child{font-weight:700;color:var(--ink);padding-left:0}
+article p{margin:6px 0;white-space:pre-wrap}
+article p button{border:0;padding:2px 6px;font-size:12px;color:var(--soft)}
+article form input{margin:6px 0 0;border-radius:99px}
+article.bubble{width:fit-content;max-width:85%;border:0;border-radius:18px;background:#f4f1f7;padding:8px 14px;margin:6px 0}
+article.bubble.mine{margin-left:auto;background:#ffe8f1}
+article.bubble button{background:transparent;font-size:12px;padding:0 6px}
+small{color:var(--soft)}
+img{max-width:100%}
+article img{display:block;width:100%;border-radius:14px;margin:8px 0}
+.row{display:flex;gap:12px;overflow-x:auto;padding:6px 0}
+.row figure{margin:0;text-align:center;cursor:pointer;font-size:12px}
+.row img{width:68px;height:68px;border-radius:50%;object-fit:cover;border:3px solid var(--pop)}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;background:#fff;border-top:1px solid var(--line);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+#bar button{flex:1;max-width:112px;border:0;font-size:12px;padding:6px 2px}
+#bar button.on{background:#ffe8f1;color:var(--pop)}
+.head{display:flex;align-items:center;gap:8px}
+.head button{border:0;padding:0;font-weight:700}
+.head small{margin-left:auto}
+.face{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:#fff;background:linear-gradient(45deg,#f9a825,#d6246e,#7b2ff7)}
+summary{cursor:pointer;padding:8px 0;font-weight:700;color:var(--pop)}
+</style>
+</head>
+<body>
+<header><h1 id="school">Our School Hangout</h1></header>
+<nav id="nav"></nav>
+<main id="app">Loading…</main>
+<div id="bar"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const db = supabase.createClient(URL_, KEY);
+const app = document.getElementById("app"), nav = document.getElementById("nav");
+let me, turn = 0, tab = "💬 Hangout";
+// tab name: [kind saved in the database, text shown in the posting box]
+const SPACES = {
+  "💬 Hangout": ["post", "What's up?"],
+  "🎭 Clubs": ["club", "Start a club or share what yours is doing"],
+  "⚽ Sports": ["sports", "Match plans, scores, who wants to play?"],
+  "🎨 Creative": ["creative", "Share your art, writing, music or projects"],
+  "🔎 Lost & found": ["lost", "What did you lose or find?"],
+  "🔗 Shares": ["resource", "Share a playlist, video or link"],
+  "🎉 Events": ["event", "What's happening?"],
+  "📢 Notices": ["announcement", "Notice for everyone"]
+};
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+}
+const btn = (text, fn, cls = "") => el("button", { type: "button", textContent: text, onclick: fn, className: cls });
+async function run(query) {
+  const { data, error } = await query;
+  if (error) { alert(error.message); throw error; }
+  return data;
+}
+
+const cache = new Map();
+function pic(path) {
+  const img = el("img", { alt: "Photo", loading: "lazy" });
+  if (!cache.has(path)) cache.set(path, run(db.storage.from("photos").download(path)).then(URL.createObjectURL));
+  cache.get(path).then(url => img.src = url);
+  return img;
+}
+async function upload(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
+  const c = el("canvas", { width: bmp.width * k, height: bmp.height * k });
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  const blob = await new Promise(done => c.toBlob(done, "image/jpeg", 0.75));
+  const path = `${me.id}/${crypto.randomUUID()}.jpg`;
+  await run(db.storage.from("photos").upload(path, blob, { contentType: "image/jpeg" }));
+  return path;
+}
+let who = null; // whose profile is open
+
+async function start() {
+  turn++;
+  const { data: { session } } = await db.auth.getSession();
+  nav.replaceChildren();
+  const bar = document.getElementById("bar");
+  bar.replaceChildren();
+  db.removeAllChannels();
+  if (!session) return login();
+  if (me?.id !== session.user.id || !["member", "admin"].includes(me.role))
+    me = await run(db.from("profiles").select().eq("id", session.user.id).single());
+  const out = btn("Log out", async () => { await db.auth.signOut(); start(); });
+  if (me.role === "pending" || me.role === "banned") {
+    nav.append(out);
+    app.replaceChildren(el("p", { textContent: me.role === "pending"
+      ? "Your account is waiting for a teacher or admin to approve it. Check back later."
+      : "Your access has been removed. Speak to a teacher if this is a mistake." }));
+    return;
+  }
+  const go = (t, label = t) => btn(label, () => { tab = t; who = null; peer = null; start(); }, t === tab ? "on" : "");
+  const spaces = Object.keys(SPACES);
+  const profile = ["👤 Me", "🔖 Saved", "Members", "Reports"];
+  const main = spaces.includes(tab) ? "home" : profile.includes(tab) ? "me" : tab;
+  const item = (key, t, label) => { const x = go(t, label); x.className = main === key ? "on" : ""; return x; };
+  bar.append(item("home", "💬 Hangout", "🏠 Home"), item("🗨️ Chat", "🗨️ Chat"), item("✉️ Direct", "✉️ Direct"), item("me", "👤 Me", "👤 Me"));
+  if (main === "home") nav.append(...spaces.map(t => go(t)));
+  if (main === "me") nav.append(go("👤 Me", "My posts"), go("🔖 Saved"), go("Members"), ...(me.role === "admin" ? [go("Reports")] : []), out);
+  app.replaceChildren(el("p", { textContent: "Loading…" }));
+  if (tab === "Members") return members();
+  if (tab === "🗨️ Chat") return chat();
+  if (tab === "✉️ Direct") return direct();
+  if (tab === "👤 Me") who = who || me.id;
+  return posts();
+}
+
+function login() {
+  const name = el("input", { placeholder: "Full name and class (for new accounts)" });
+  const email = el("input", { type: "email", placeholder: "Email", required: true });
+  const pass = el("input", { type: "password", placeholder: "Password (8+ characters)", minLength: 8, required: true });
+  const form = el("form", {}, name, email, pass,
+    el("button", { className: "main", textContent: "Log in" }), " ",
+    btn("Create account", async () => {
+      if (!name.value.trim() || !form.reportValidity()) return alert("Fill in all three boxes.");
+      await run(db.auth.signUp({ email: email.value, password: pass.value, options: { data: { name: name.value.trim() } } }));
+      start();
+    }));
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    await run(db.auth.signInWithPassword({ email: email.value, password: pass.value }));
+    start();
+  };
+  app.replaceChildren(form);
+}
+
+async function posts() {
+  const mine = turn;
+  const [kind, hint] = SPACES[tab] || [];
+  let q = db.from("posts").select("*, profiles!posts_author_fkey(name), comments(*, profiles(name)), likes(user_id), saves(user_id)" + (tab === "🔖 Saved" ? ", mine:saves!inner(user_id)" : "") + (tab === "Reports" ? ", reports!inner(reporter)" : ""))
+    .order("created_at", { ascending: false }).limit(50);
+  if (who) q = q.eq("author", who);
+  else if (kind) q = q.eq("kind", kind);
+  q = q.neq("kind", "story");
+  const since = new Date(Date.now() - 864e5).toISOString();
+  const storyReq = kind === "post" && !who
+    ? run(db.from("posts").select("*, profiles!posts_author_fkey(name)").eq("kind", "story").gt("created_at", since).order("created_at", { ascending: false }).limit(20))
+    : [];
+  const [list, stories] = await Promise.all([run(q.limit(15)), storyReq]);
+  if (mine !== turn) return;
+  app.replaceChildren();
+
+  if (kind === "post" && !who) {
+    const add = el("input", { type: "file", accept: "image/*" });
+    add.onchange = async () => {
+      await run(db.from("posts").insert({ kind: "story", body: "Story", photo: await upload(add.files[0]) }));
+      start();
+    };
+    app.append(el("p", {}, "➕ Add a story (lasts 24 hours) ", add),
+      el("div", { className: "row" }, ...stories.map(st => {
+        const fig = el("figure", {}, pic(st.photo), el("figcaption", { textContent: st.profiles.name }));
+        fig.onclick = () => {
+          const big = el("article", {}, pic(st.photo), btn("Close", () => big.remove()));
+          if (st.author === me.id || me.role === "admin") big.append(" ", btn("Delete", async () => { await run(db.from("posts").delete().eq("id", st.id)); start(); }));
+          app.prepend(big); scrollTo(0, 0);
+        };
+        return fig;
+      })));
+  }
+  if (kind && !who && (me.role === "admin" || !["event", "announcement"].includes(kind))) {
+    const body = el("textarea", { placeholder: hint, required: true, maxLength: 2000 });
+    const extra = kind === "event" ? el("input", { type: "date", required: true })
+      : kind === "resource" ? el("input", { type: "url", placeholder: "https:// link", pattern: "https://.*", required: true }) : "";
+    const file = el("input", { type: "file", accept: "image/*" });
+    const form = el("form", {}, body, extra, file, el("button", { className: "main", textContent: "Publish" }));
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      form.querySelector("button").disabled = true;
+      const photo = file.files[0] ? await upload(file.files[0]) : null;
+      await run(db.from("posts").insert({ photo, kind, body: body.value, event_date: kind === "event" ? extra.value : null, link: kind === "resource" ? extra.value : null }));
+      start();
+    };
+    app.append(el("details", {}, el("summary", { textContent: "➕ New post" }), form));
+  }
+  const search = el("input", { type: "search", placeholder: "🔍 Search these posts", oninput: () => {
+    const word = search.value.toLowerCase();
+    app.querySelectorAll("article").forEach(a => a.hidden = !a.textContent.toLowerCase().includes(word));
+  } });
+  app.append(search);
+  if (!list.length) app.append(el("p", { textContent: "Nothing here yet. Be the first!" }));
+
+  if (tab === "Reports") {
+    const flagged = await run(db.from("dms").select("*, from:profiles!dms_sender_fkey(name), to:profiles!dms_recipient_fkey(name)").eq("flagged", true));
+    for (const m of flagged) app.append(el("article", {},
+      el("b", { textContent: `Private message from ${m.from.name} to ${m.to.name}` }),
+      el("p", { textContent: m.body }),
+      btn("Dismiss", async () => { await run(db.rpc("clear_dm_flag", { msg: m.id })); start(); })));
+  }
+
+  for (const p of list) {
+    const face = el("span", { className: "face", textContent: p.profiles.name[0].toUpperCase() });
+    const card = el("article", { className: p.kind },
+      el("div", { className: "head" }, face, btn(p.profiles.name, () => { who = p.author; tab = "👤 Me"; start(); }),
+        el("small", { textContent: new Date(p.created_at).toLocaleDateString() })));
+    if (p.photo) card.append(pic(p.photo));
+    const toggle = (table, rows, on, off) => {
+      const has = () => rows.some(x => x.user_id === me.id);
+      const label = () => (has() ? on : off) + (table === "likes" ? " " + rows.length : "");
+      const b = btn(label(), async () => {
+        b.disabled = true;
+        const i = rows.findIndex(x => x.user_id === me.id);
+        await run(i < 0 ? db.from(table).insert({ post_id: p.id }) : db.from(table).delete().match({ post_id: p.id, user_id: me.id }));
+        i < 0 ? rows.push({ user_id: me.id }) : rows.splice(i, 1);
+        b.textContent = label();
+        b.disabled = false;
+      });
+      return b;
+    };
+    card.append(toggle("likes", p.likes, "❤️", "🤍"), toggle("saves", p.saves, "🔖 Saved", "🔖 Save"));
+    card.append(btn("Report", async () => {
+      const { error } = await db.from("reports").insert({ post_id: p.id });
+      alert(error && error.code !== "23505" ? error.message : "Reported to the admins.");
+    }));
+    const remove = (table, id) => btn("Delete", async () => {
+      if (confirm("Delete this?")) { await run(db.from(table).delete().eq("id", id)); start(); }
+    });
+    card.append(el("p", {}, el("b", { textContent: p.profiles.name + " " }), p.body));
+    if (p.event_date) card.append(el("p", { textContent: "📅 " + p.event_date }));
+    if (p.link) card.append(el("p", {}, el("a", { href: p.link, textContent: "Open link", target: "_blank", rel: "noopener noreferrer" })));
+    if (p.author === me.id || me.role === "admin") card.append(remove("posts", p.id));
+    if (tab === "Reports") card.append(" ", btn("Dismiss reports", async () => { await run(db.from("reports").delete().eq("post_id", p.id)); start(); }));
+    for (const c of p.comments.sort((a, b) => a.id - b.id)) {
+      const line = el("p", {}, el("b", { textContent: c.profiles.name + ": " }), c.body + " ");
+      if (c.author === me.id || me.role === "admin") line.append(remove("comments", c.id));
+      card.append(line);
+    }
+    const reply = el("input", { placeholder: "Comment and press Enter", maxLength: 500, required: true });
+    const form = el("form", {}, reply);
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      await run(db.from("comments").insert({ post_id: p.id, body: reply.value }));
+      start();
+    };
+    card.append(form);
+    app.append(card);
+  }
+}
+
+async function chat() {
+  const box = el("div");
+  const text = el("input", { placeholder: "Message everyone", maxLength: 500, required: true });
+  const form = el("form", {}, text, el("button", { className: "main", textContent: "Send" }));
+  const load = async () => {
+    const list = await run(db.from("messages").select("*, profiles!messages_author_fkey(name)").order("id", { ascending: false }).limit(50));
+    box.replaceChildren(...list.reverse().map(m => {
+      const row = el("article", { className: m.author === me.id ? "bubble mine" : "bubble" }, el("b", { textContent: m.profiles.name + ": " }), m.body + " ");
+      if (me.role === "admin" && m.flagged) row.append("⚠️ Reported ");
+      if (m.author === me.id || me.role === "admin") row.append(btn("Delete", async () => { await run(db.from("messages").delete().eq("id", m.id)); load(); }));
+      else row.append(btn("Report", async () => { await run(db.rpc("flag_message", { msg: m.id })); alert("Reported to the admins."); }));
+      return row;
+    }));
+  };
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    await run(db.from("messages").insert({ body: text.value }));
+    text.value = "";
+    load();
+  };
+  app.replaceChildren(box, form);
+  db.channel("chat").on("postgres_changes", { event: "*", schema: "public", table: "messages" }, load).subscribe();
+  await load();
+  form.scrollIntoView();
+}
+
+let peer = null; // the person you're messaging
+async function direct() {
+  if (!peer) {
+    const people = await run(db.from("profiles").select().in("role", ["member", "admin"]).neq("id", me.id).order("name"));
+    app.replaceChildren(el("p", { textContent: "Choose someone to message. Reported messages are shown to admins." }),
+      ...people.map(u => btn(u.name, () => { peer = u; start(); })));
+    return;
+  }
+  const box = el("div");
+  const text = el("input", { placeholder: "Message", maxLength: 500, required: true });
+  const form = el("form", {}, text, el("button", { className: "main", textContent: "Send" }));
+  const load = async () => {
+    const list = await run(db.from("dms").select()
+      .or(`and(sender.eq.${me.id},recipient.eq.${peer.id}),and(sender.eq.${peer.id},recipient.eq.${me.id})`)
+      .order("id", { ascending: false }).limit(50));
+    box.replaceChildren(...list.reverse().map(m => {
+      const mine = m.sender === me.id;
+      const row = el("article", { className: mine ? "bubble mine" : "bubble" }, el("b", { textContent: (mine ? "You" : peer.name) + ": " }), m.body + " ");
+      if (!mine) row.append(btn("Report", async () => { await run(db.rpc("flag_dm", { msg: m.id })); alert("Sent to the admins."); }));
+      else if (!m.flagged) row.append(btn("Delete", async () => { await run(db.from("dms").delete().eq("id", m.id)); load(); }));
+      return row;
+    }));
+  };
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const { error } = await db.from("dms").insert({ recipient: peer.id, body: text.value });
+    if (error) return alert("Message not sent. One of you may have blocked the other.");
+    text.value = "";
+    load();
+  };
+  const blocked = (await run(db.from("blocks").select().eq("blocked", peer.id))).length;
+  app.replaceChildren(el("p", {}, el("b", { textContent: peer.name + " " }),
+    btn(blocked ? "Unblock" : "Block", async () => {
+      await run(blocked ? db.from("blocks").delete().eq("blocked", peer.id) : db.from("blocks").insert({ blocked: peer.id }));
+      start();
+    })), box, form);
+  db.channel("dms").on("postgres_changes", { event: "*", schema: "public", table: "dms" }, load).subscribe();
+  await load();
+}
+
+async function members() {
+  const list = await run(db.from("profiles").select().order("name"));
+  app.replaceChildren(...list.map(u => {
+    const card = el("article", {}, el("b", { textContent: u.name }), " ", el("small", { textContent: u.role }));
+    if (me.role === "admin" && u.id !== me.id && u.role !== "admin") {
+      const set = role => async () => { await run(db.from("profiles").update({ role }).eq("id", u.id)); start(); };
+      card.append(el("p", {}, btn("Approve", set("member")), " ", btn("Ban", set("banned"))));
+    }
+    return card;
+  }));
+}
+
+start();
+</script>
+</body>
+</html>
