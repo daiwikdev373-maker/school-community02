@@ -51,6 +51,8 @@ summary{cursor:pointer;padding:8px 0;font-weight:700;color:var(--pop)}
 @media(max-width:700px){:root{--lift:64px}}
 #bar{bottom:var(--lift)}
 body{padding-bottom:calc(80px + var(--lift))}
+video{display:block;width:100%;max-height:70vh;border-radius:14px;margin:8px 0;background:#000}
+img.face,article img.face{width:32px;height:32px;margin:0;border-radius:50%;object-fit:cover}
 </style>
 </head>
 <body>
@@ -90,12 +92,24 @@ async function run(query) {
 
 const cache = new Map();
 function pic(path) {
+  if (/\.(mp4|webm|mov)$/.test(path)) {
+    const v = el("video", { controls: true, playsInline: true, preload: "metadata" });
+    run(db.storage.from("photos").createSignedUrl(path, 3600)).then(d => v.src = d.signedUrl);
+    return v;
+  }
   const img = el("img", { alt: "Photo", loading: "lazy" });
   if (!cache.has(path)) cache.set(path, run(db.storage.from("photos").download(path)).then(URL.createObjectURL));
   cache.get(path).then(url => img.src = url);
   return img;
 }
 async function upload(file) {
+  if (file.type.startsWith("video/")) {
+    const ext = { "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov" }[file.type];
+    if (!ext || file.size > 10485760) { alert("Use an MP4, WebM or MOV video under 10 MB."); throw new Error("video"); }
+    const path = `${me.id}/${crypto.randomUUID()}.${ext}`;
+    await run(db.storage.from("photos").upload(path, file, { contentType: file.type }));
+    return path;
+  }
   const bmp = await createImageBitmap(file);
   const k = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
   const c = el("canvas", { width: bmp.width * k, height: bmp.height * k });
@@ -145,11 +159,13 @@ function login() {
   const name = el("input", { placeholder: "Full name and class (for new accounts)" });
   const email = el("input", { type: "email", placeholder: "Email", required: true });
   const pass = el("input", { type: "password", placeholder: "Password (8+ characters)", minLength: 8, required: true });
-  const form = el("form", {}, name, email, pass,
+  const code = el("input", { placeholder: "School join code (for new accounts)" });
+  const form = el("form", {}, name, code, email, pass,
     el("button", { className: "main", textContent: "Log in" }), " ",
     btn("Create account", async () => {
       if (!name.value.trim() || !form.reportValidity()) return alert("Fill in all three boxes.");
-      await run(db.auth.signUp({ email: email.value, password: pass.value, options: { data: { name: name.value.trim() } } }));
+      const { error } = await db.auth.signUp({ email: email.value, password: pass.value, options: { data: { name: name.value.trim(), code: code.value.trim() } } });
+      if (error) return alert("Could not create the account. Check the join code, or log in if you already have one.");
       start();
     }));
   form.onsubmit = async ev => {
@@ -160,10 +176,29 @@ function login() {
   app.replaceChildren(form);
 }
 
+function avatar(u) {
+  if (!u.avatar) return el("span", { className: "face", textContent: u.name[0].toUpperCase() });
+  const img = pic(u.avatar);
+  img.className = "face";
+  return img;
+}
+// friend button: add, accept, or remove
+function friendButton(id, rows) {
+  const f = rows.find(x => x.requester === id || x.addressee === id);
+  const done = async query => { await run(query); start(); };
+  if (!f) return btn("Add friend", () => done(db.from("friends").insert({ addressee: id })));
+  const remove = () => db.from("friends").delete().match({ requester: f.requester, addressee: f.addressee });
+  if (f.accepted) return btn("Friends ✓ (remove)", () => confirm("Remove friend?") && done(remove()));
+  if (f.requester === me.id) return btn("Requested (cancel)", () => done(remove()));
+  return el("span", {}, btn("Accept", () => done(db.from("friends").update({ accepted: true }).match({ requester: id, addressee: me.id })), "main"), " ",
+    btn("Decline", () => done(remove())));
+}
+const myFriends = () => run(db.from("friends").select());
+
 async function posts() {
   const mine = turn;
   const [kind, hint] = SPACES[tab] || [];
-  let q = db.from("posts").select("*, profiles!posts_author_fkey(name), comments(*, profiles(name)), likes(user_id), saves(user_id)" + (tab === "🔖 Saved" ? ", mine:saves!inner(user_id)" : "") + (tab === "Reports" ? ", reports!inner(reporter)" : ""))
+  let q = db.from("posts").select("*, profiles!posts_author_fkey(name,avatar), comments(*, profiles(name)), likes(user_id), saves(user_id)" + (tab === "🔖 Saved" ? ", mine:saves!inner(user_id)" : "") + (tab === "Reports" ? ", reports!inner(reporter)" : ""))
     .order("created_at", { ascending: false }).limit(50);
   if (who) q = q.eq("author", who);
   else if (kind) q = q.eq("kind", kind);
@@ -175,6 +210,22 @@ async function posts() {
   const [list, stories] = await Promise.all([run(q.limit(15)), storyReq]);
   if (mine !== turn) return;
   app.replaceChildren();
+
+  if (who) {
+    const u = await run(db.from("profiles").select().eq("id", who).single());
+    const rows = await myFriends();
+    if (mine !== turn) return;
+    const head = el("article", {}, el("div", { className: "head" }, avatar(u), el("b", { textContent: u.name })));
+    if (who === me.id) {
+      const dp = el("input", { type: "file", accept: "image/*" });
+      dp.onchange = async () => {
+        await run(db.rpc("set_avatar", { path: await upload(dp.files[0]) }));
+        me = null; start();
+      };
+      head.append(el("p", {}, "Change profile photo ", dp));
+    } else head.append(friendButton(who, rows));
+    app.append(head);
+  }
 
   if (kind === "post" && !who) {
     const add = el("input", { type: "file", accept: "image/*" });
@@ -197,7 +248,7 @@ async function posts() {
     const body = el("textarea", { placeholder: hint, required: true, maxLength: 2000 });
     const extra = kind === "event" ? el("input", { type: "date", required: true })
       : kind === "resource" ? el("input", { type: "url", placeholder: "https:// link", pattern: "https://.*", required: true }) : "";
-    const file = el("input", { type: "file", accept: "image/*" });
+    const file = el("input", { type: "file", accept: "image/*,video/mp4,video/webm,video/quicktime" });
     const form = el("form", {}, body, extra, file, el("button", { className: "main", textContent: "Publish" }));
     form.onsubmit = async ev => {
       ev.preventDefault();
@@ -224,7 +275,7 @@ async function posts() {
   }
 
   for (const p of list) {
-    const face = el("span", { className: "face", textContent: p.profiles.name[0].toUpperCase() });
+    const face = avatar(p.profiles);
     const card = el("article", { className: p.kind },
       el("div", { className: "head" }, face, btn(p.profiles.name, () => { who = p.author; tab = "👤 Me"; start(); }),
         el("small", { textContent: new Date(p.created_at).toLocaleDateString() })));
@@ -302,8 +353,9 @@ let peer = null; // the person you're messaging
 async function direct() {
   if (!peer) {
     const people = await run(db.from("profiles").select().in("role", ["member", "admin"]).neq("id", me.id).order("name"));
-    app.replaceChildren(el("p", { textContent: "Choose someone to message. Reported messages are shown to admins." }),
-      ...people.map(u => btn(u.name, () => { peer = u; start(); })));
+    const ok = (await myFriends()).filter(f => f.accepted).flatMap(f => [f.requester, f.addressee]);
+    app.replaceChildren(el("p", { textContent: "Message your friends (add them under Me, Members). Reported messages are shown to admins." }),
+      ...people.filter(u => ok.includes(u.id)).map(u => btn(u.name, () => { peer = u; start(); })));
     return;
   }
   const box = el("div");
@@ -340,8 +392,12 @@ async function direct() {
 
 async function members() {
   const list = await run(db.from("profiles").select().order("name"));
+  const rows = await myFriends();
+  const asks = u => rows.some(f => f.requester === u.id && !f.accepted);
+  list.sort((a, b) => asks(b) - asks(a));
   app.replaceChildren(...list.map(u => {
-    const card = el("article", {}, el("b", { textContent: u.name }), " ", el("small", { textContent: u.role }));
+    const card = el("article", {}, el("div", { className: "head" }, avatar(u), el("b", { textContent: u.name }), el("small", { textContent: u.role })));
+    if (u.id !== me.id && ["member", "admin"].includes(u.role)) card.append(friendButton(u.id, rows));
     if (me.role === "admin" && u.id !== me.id && u.role !== "admin") {
       const set = role => async () => { await run(db.from("profiles").update({ role }).eq("id", u.id)); start(); };
       card.append(el("p", {}, btn("Approve", set("member")), " ", btn("Ban", set("banned"))));
