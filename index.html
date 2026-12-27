@@ -56,6 +56,9 @@ img.face,article img.face{width:32px;height:32px;margin:0;border-radius:50%;obje
 .head .end{margin-left:auto}
 .send{display:flex;gap:8px;position:sticky;bottom:calc(64px + var(--lift));background:#fff;padding:8px 0}
 .send input{flex:1;margin:0;border-radius:99px}
+.time{font-size:11px;margin-left:6px}
+.clip{cursor:pointer;align-self:center;font-size:20px}
+.clip input{width:90px;font-size:11px;margin:0;padding:2px}
 </style>
 </head>
 <body>
@@ -89,23 +92,23 @@ async function run(query) {
 }
 
 const cache = new Map();
-function pic(path) {
+function pic(path, bucket = "photos") {
   if (/\.(mp4|webm|mov)$/.test(path)) {
     const v = el("video", { controls: true, playsInline: true, preload: "metadata" });
-    run(db.storage.from("photos").createSignedUrl(path, 3600)).then(d => v.src = d.signedUrl);
+    run(db.storage.from(bucket).createSignedUrl(path, 3600)).then(d => v.src = d.signedUrl);
     return v;
   }
   const img = el("img", { alt: "Photo", loading: "lazy" });
-  if (!cache.has(path)) cache.set(path, run(db.storage.from("photos").download(path)).then(URL.createObjectURL));
+  if (!cache.has(path)) cache.set(path, run(db.storage.from(bucket).download(path)).then(URL.createObjectURL));
   cache.get(path).then(url => img.src = url);
   return img;
 }
-async function upload(file) {
+async function upload(file, bucket = "photos", folder = me.id) {
   if (file.type.startsWith("video/")) {
     const ext = { "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov" }[file.type];
     if (!ext || file.size > 10485760) { alert("Use an MP4, WebM or MOV video under 10 MB."); throw new Error("video"); }
-    const path = `${me.id}/${crypto.randomUUID()}.${ext}`;
-    await run(db.storage.from("photos").upload(path, file, { contentType: file.type }));
+    const path = `${folder}/${crypto.randomUUID()}.${ext}`;
+    await run(db.storage.from(bucket).upload(path, file, { contentType: file.type }));
     return path;
   }
   const bmp = await createImageBitmap(file);
@@ -113,8 +116,8 @@ async function upload(file) {
   const c = el("canvas", { width: bmp.width * k, height: bmp.height * k });
   c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
   const blob = await new Promise(done => c.toBlob(done, "image/jpeg", 0.75));
-  const path = `${me.id}/${crypto.randomUUID()}.jpg`;
-  await run(db.storage.from("photos").upload(path, blob, { contentType: "image/jpeg" }));
+  const path = `${folder}/${crypto.randomUUID()}.jpg`;
+  await run(db.storage.from(bucket).upload(path, blob, { contentType: "image/jpeg" }));
   return path;
 }
 let who = null; // whose profile is open
@@ -174,6 +177,10 @@ function login() {
   app.replaceChildren(form);
 }
 
+function stamp(t) {
+  const d = new Date(t), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return el("small", { className: "time", textContent: d.toDateString() === new Date().toDateString() ? time : d.toLocaleDateString([], { day: "numeric", month: "short" }) + ", " + time });
+}
 function avatar(u) {
   if (!u.avatar) return el("span", { className: "face", textContent: u.name[0].toUpperCase() });
   const img = pic(u.avatar);
@@ -275,7 +282,7 @@ async function posts() {
   if (tab === "Reports") {
     const flagged = await run(db.from("group_messages").select("*, profiles(name), groups(name)").eq("flagged", true));
     for (const m of flagged) app.append(el("article", {},
-      el("b", { textContent: `${m.profiles.name} in group ${m.groups.name}` }), el("p", { textContent: m.body }),
+      el("b", { textContent: `${m.profiles.name} in group ${m.groups.name}` }), el("p", { textContent: m.body }), m.photo ? pic(m.photo, "groups") : "",
       btn("Delete message", async () => { await run(db.from("group_messages").delete().eq("id", m.id)); start(); })));
   }
 
@@ -331,21 +338,21 @@ async function posts() {
 let group = null; // the group you're reading
 async function groups() {
   const mine = turn;
-  const [all, joined, rows] = await Promise.all([
+  const [all, joined] = await Promise.all([
     run(db.from("groups").select("*, profiles!groups_owner_fkey(name)").order("name")),
-    run(db.from("group_members").select().eq("user_id", me.id)),
-    myFriends()]);
+    run(db.from("group_members").select().eq("user_id", me.id))]);
   if (mine !== turn) return;
   const name = el("input", { placeholder: "New group name", maxLength: 40, required: true });
   const form = el("form", {}, name, el("button", { className: "main", textContent: "Create group" }));
   form.onsubmit = async ev => { ev.preventDefault(); await run(db.from("groups").insert({ name: name.value })); start(); };
   app.replaceChildren(el("details", {}, el("summary", { textContent: "➕ New group" }), form), ...all.map(g => {
-    const inside = joined.some(j => j.group_id === g.id);
-    const friend = rows.some(f => f.accepted && (f.requester === g.owner || f.addressee === g.owner));
+    const mineRow = joined.find(j => j.group_id === g.id);
     const open = () => { group = g; start(); };
-    const action = inside ? btn("Open", open, "main")
-      : friend ? btn("Join", async () => { await run(db.from("group_members").insert({ group_id: g.id })); open(); })
-      : el("small", { textContent: "🔒 Friends only" });
+    const key = { group_id: g.id, user_id: me.id };
+    const action = !mineRow ? el("small", { textContent: "🔒 Invite only" })
+      : mineRow.accepted ? btn("Open", open, "main")
+      : el("span", {}, btn("Accept", async () => { await run(db.from("group_members").update({ accepted: true }).match(key)); open(); }, "main"), " ",
+          btn("Decline", async () => { await run(db.from("group_members").delete().match(key)); start(); }));
     return el("article", {}, el("div", { className: "head" }, el("span", { className: "face", textContent: g.name[0].toUpperCase() }),
       el("div", {}, el("b", { textContent: g.name }), el("br"), el("small", { textContent: "by " + g.profiles.name })),
       el("span", { className: "end" }, action)));
@@ -354,16 +361,23 @@ async function groups() {
 
 async function room() {
   const mine = turn, g = group, boss = g.owner === me.id || me.role === "admin";
-  const people = await run(db.from("group_members").select("user_id, profiles(name)").eq("group_id", g.id));
+  const people = await run(db.from("group_members").select("user_id, accepted, profiles(name)").eq("group_id", g.id));
+  const friends = g.owner === me.id ? (await run(db.from("profiles").select())) : [];
+  const links = g.owner === me.id ? await myFriends() : [];
   if (mine !== turn) return;
+  const invite = friends.filter(u => !people.some(x => x.user_id === u.id) && links.some(f => f.accepted && (f.requester === u.id || f.addressee === u.id)) && u.id !== me.id)
+    .map(u => btn("Invite " + u.name, async () => { await run(db.from("group_members").insert({ group_id: g.id, user_id: u.id })); start(); }));
   const box = el("div");
   const text = el("input", { placeholder: "Message…", maxLength: 500, required: true });
-  const form = el("form", { className: "send" }, text, el("button", { className: "main", textContent: "Send" }));
+  const file = el("input", { type: "file", accept: "image/*,video/mp4,video/webm,video/quicktime" });
+  text.required = false;
+  const form = el("form", { className: "send" }, el("label", { className: "clip" }, "📎", file), text, el("button", { className: "main", textContent: "Send" }));
   const load = async () => {
     const list = await run(db.from("group_messages").select("*, profiles(name)").eq("group_id", g.id).order("id", { ascending: false }).limit(50));
     box.replaceChildren(...list.reverse().map(m => {
       const own = m.author === me.id;
-      const row = el("article", { className: own ? "bubble mine" : "bubble" }, el("b", { textContent: own ? "" : m.profiles.name + ": " }), m.body + " ");
+      const row = el("article", { className: own ? "bubble mine" : "bubble" }, el("b", { textContent: own ? "" : m.profiles.name + ": " }), m.body + " ", stamp(m.created_at));
+      if (m.photo) row.append(pic(m.photo, "groups"));
       if (!own) row.append(btn("Report", async () => { await run(db.rpc("flag_group_msg", { msg: m.id })); alert("Sent to the admins."); }));
       if ((own && !m.flagged) || me.role === "admin") row.append(btn("Delete", async () => { await run(db.from("group_messages").delete().eq("id", m.id)); load(); }));
       return row;
@@ -371,17 +385,70 @@ async function room() {
   };
   form.onsubmit = async ev => {
     ev.preventDefault();
-    await run(db.from("group_messages").insert({ group_id: g.id, body: text.value }));
-    text.value = "";
+    const picked = file.files[0];
+    if (!picked && !text.value.trim()) return;
+    const send = form.querySelector("button");
+    send.disabled = true;
+    try {
+      const photo = picked ? await upload(picked, "groups", `${g.id}/${me.id}`) : null;
+      await run(db.from("group_messages").insert({ group_id: g.id, body: text.value.trim() || "📎", photo }));
+      text.value = file.value = "";
+    } finally { send.disabled = false; }
     load();
   };
   const leave = id => async () => { await run(db.from("group_members").delete().match({ group_id: g.id, user_id: id })); if (id === me.id) group = null; start(); };
-  const info = el("details", {}, el("summary", { textContent: `${people.length} members` }),
-    ...people.map(x => el("p", {}, x.profiles.name + " ", boss && x.user_id !== me.id ? btn("Remove", leave(x.user_id)) : "")),
+  const info = el("details", {}, el("summary", { textContent: `${people.filter(x => x.accepted).length} members` + (g.owner === me.id ? " · invite friends" : "") }),
+    ...people.map(x => el("p", {}, x.profiles.name + (x.accepted ? " " : " (invited) "), boss && x.user_id !== me.id ? btn("Remove", leave(x.user_id)) : "")),
+    ...invite,
     g.owner === me.id ? "" : btn("Leave group", leave(me.id)),
     boss ? btn("Delete group", async () => { if (confirm("Delete this group?")) { await run(db.from("groups").delete().eq("id", g.id)); group = null; start(); } }) : "");
   app.replaceChildren(el("div", { className: "head" }, btn("←", () => { group = null; start(); }), el("b", { textContent: g.name })), info, box, form);
   db.channel("group").on("postgres_changes", { event: "*", schema: "public", table: "group_messages" }, load).subscribe();
+  await load();
+  form.scrollIntoView({ block: "end" });
+}
+
+let peer = null; // the friend you're messaging
+async function direct() {
+  const mine = turn, friend = peer;
+  if (!friend) {
+    const people = await run(db.from("profiles").select().in("role", ["member", "admin"]).neq("id", me.id).order("name"));
+    const ok = (await myFriends()).filter(f => f.accepted).flatMap(f => [f.requester, f.addressee]);
+    if (mine !== turn) return;
+    app.replaceChildren(el("p", { textContent: "Message your friends (add them under Me, Members). Reported messages are shown to admins." }),
+      ...people.filter(u => ok.includes(u.id)).map(u => btn(u.name, () => { peer = u; start(); })));
+    return;
+  }
+  const box = el("div");
+  const text = el("input", { placeholder: "Message…", maxLength: 500, required: true });
+  const form = el("form", { className: "send" }, text, el("button", { className: "main", textContent: "Send" }));
+  const load = async () => {
+    const list = await run(db.from("dms").select()
+      .or(`and(sender.eq.${me.id},recipient.eq.${friend.id}),and(sender.eq.${friend.id},recipient.eq.${me.id})`)
+      .order("id", { ascending: false }).limit(50));
+    box.replaceChildren(...list.reverse().map(m => {
+      const own = m.sender === me.id;
+      const row = el("article", { className: own ? "bubble mine" : "bubble" }, m.body + " ", stamp(m.created_at));
+      if (!own) row.append(btn("Report", async () => { await run(db.rpc("flag_dm", { msg: m.id })); alert("Sent to the admins."); }));
+      else if (!m.flagged) row.append(btn("Delete", async () => { await run(db.from("dms").delete().eq("id", m.id)); load(); }));
+      return row;
+    }));
+  };
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const { error } = await db.from("dms").insert({ recipient: friend.id, body: text.value });
+    if (error) return alert("Message not sent. You may no longer be friends, or one of you blocked the other.");
+    text.value = "";
+    load();
+  };
+  const blocked = (await run(db.from("blocks").select().eq("blocked", friend.id))).length;
+  if (mine !== turn) return;
+  app.replaceChildren(el("div", { className: "head" }, btn("←", () => { peer = null; start(); }), el("b", { textContent: friend.name }),
+    btn(blocked ? "Unblock" : "Block", async () => {
+      await run(blocked ? db.from("blocks").delete().eq("blocked", friend.id) : db.from("blocks").insert({ blocked: friend.id }));
+      start();
+    })), box, form);
+  db.channel("dms").on("postgres_changes", { event: "*", schema: "public", table: "dms" }, load).subscribe();
   await load();
   form.scrollIntoView({ block: "end" });
 }
