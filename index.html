@@ -53,6 +53,9 @@ summary{cursor:pointer;padding:8px 0;font-weight:700;color:var(--pop)}
 body{padding-bottom:calc(80px + var(--lift))}
 video{display:block;width:100%;max-height:70vh;border-radius:14px;margin:8px 0;background:#000}
 img.face,article img.face{width:32px;height:32px;margin:0;border-radius:50%;object-fit:cover}
+.head .end{margin-left:auto}
+.send{display:flex;gap:8px;position:sticky;bottom:calc(64px + var(--lift));background:#fff;padding:8px 0}
+.send input{flex:1;margin:0;border-radius:99px}
 </style>
 </head>
 <body>
@@ -69,11 +72,6 @@ let me, turn = 0, tab = "💬 Hangout";
 // tab name: [kind saved in the database, text shown in the posting box]
 const SPACES = {
   "💬 Hangout": ["post", "What's up?"],
-  "🎭 Clubs": ["club", "Start a club or share what yours is doing"],
-  "⚽ Sports": ["sports", "Match plans, scores, who wants to play?"],
-  "🎨 Creative": ["creative", "Share your art, writing, music or projects"],
-  "🔎 Lost & found": ["lost", "What did you lose or find?"],
-  "🔗 Shares": ["resource", "Share a playlist, video or link"],
   "🎉 Events": ["event", "What's happening?"],
   "📢 Notices": ["announcement", "Notice for everyone"]
 };
@@ -139,7 +137,7 @@ async function start() {
       : "Your access has been removed. Speak to a teacher if this is a mistake." }));
     return;
   }
-  const go = (t, label = t) => btn(label, () => { tab = t; who = null; peer = null; start(); }, t === tab ? "on" : "");
+  const go = (t, label = t) => btn(label, () => { tab = t; who = null; peer = null; group = null; start(); }, t === tab ? "on" : "");
   const spaces = Object.keys(SPACES);
   const profile = ["👤 Me", "🔖 Saved", "Members", "Reports"];
   const main = spaces.includes(tab) ? "home" : profile.includes(tab) ? "me" : tab;
@@ -149,7 +147,7 @@ async function start() {
   if (main === "me") nav.append(go("👤 Me", "My posts"), go("🔖 Saved"), go("Members"), ...(me.role === "admin" ? [go("Reports")] : []), out);
   app.replaceChildren(el("p", { textContent: "Loading…" }));
   if (tab === "Members") return members();
-  if (tab === "🗨️ Chat") return chat();
+  if (tab === "🗨️ Chat") return group ? room() : groups();
   if (tab === "✉️ Direct") return direct();
   if (tab === "👤 Me") who = who || me.id;
   return posts();
@@ -274,6 +272,13 @@ async function posts() {
       btn("Dismiss", async () => { await run(db.rpc("clear_dm_flag", { msg: m.id })); start(); })));
   }
 
+  if (tab === "Reports") {
+    const flagged = await run(db.from("group_messages").select("*, profiles(name), groups(name)").eq("flagged", true));
+    for (const m of flagged) app.append(el("article", {},
+      el("b", { textContent: `${m.profiles.name} in group ${m.groups.name}` }), el("p", { textContent: m.body }),
+      btn("Delete message", async () => { await run(db.from("group_messages").delete().eq("id", m.id)); start(); })));
+  }
+
   for (const p of list) {
     const face = avatar(p.profiles);
     const card = el("article", { className: p.kind },
@@ -323,71 +328,62 @@ async function posts() {
   }
 }
 
-async function chat() {
-  const box = el("div");
-  const text = el("input", { placeholder: "Message everyone", maxLength: 500, required: true });
-  const form = el("form", {}, text, el("button", { className: "main", textContent: "Send" }));
-  const load = async () => {
-    const list = await run(db.from("messages").select("*, profiles!messages_author_fkey(name)").order("id", { ascending: false }).limit(50));
-    box.replaceChildren(...list.reverse().map(m => {
-      const row = el("article", { className: m.author === me.id ? "bubble mine" : "bubble" }, el("b", { textContent: m.profiles.name + ": " }), m.body + " ");
-      if (me.role === "admin" && m.flagged) row.append("⚠️ Reported ");
-      if (m.author === me.id || me.role === "admin") row.append(btn("Delete", async () => { await run(db.from("messages").delete().eq("id", m.id)); load(); }));
-      else row.append(btn("Report", async () => { await run(db.rpc("flag_message", { msg: m.id })); alert("Reported to the admins."); }));
-      return row;
-    }));
-  };
-  form.onsubmit = async ev => {
-    ev.preventDefault();
-    await run(db.from("messages").insert({ body: text.value }));
-    text.value = "";
-    load();
-  };
-  app.replaceChildren(box, form);
-  db.channel("chat").on("postgres_changes", { event: "*", schema: "public", table: "messages" }, load).subscribe();
-  await load();
-  form.scrollIntoView();
+let group = null; // the group you're reading
+async function groups() {
+  const mine = turn;
+  const [all, joined, rows] = await Promise.all([
+    run(db.from("groups").select("*, profiles!groups_owner_fkey(name)").order("name")),
+    run(db.from("group_members").select().eq("user_id", me.id)),
+    myFriends()]);
+  if (mine !== turn) return;
+  const name = el("input", { placeholder: "New group name", maxLength: 40, required: true });
+  const form = el("form", {}, name, el("button", { className: "main", textContent: "Create group" }));
+  form.onsubmit = async ev => { ev.preventDefault(); await run(db.from("groups").insert({ name: name.value })); start(); };
+  app.replaceChildren(el("details", {}, el("summary", { textContent: "➕ New group" }), form), ...all.map(g => {
+    const inside = joined.some(j => j.group_id === g.id);
+    const friend = rows.some(f => f.accepted && (f.requester === g.owner || f.addressee === g.owner));
+    const open = () => { group = g; start(); };
+    const action = inside ? btn("Open", open, "main")
+      : friend ? btn("Join", async () => { await run(db.from("group_members").insert({ group_id: g.id })); open(); })
+      : el("small", { textContent: "🔒 Friends only" });
+    return el("article", {}, el("div", { className: "head" }, el("span", { className: "face", textContent: g.name[0].toUpperCase() }),
+      el("div", {}, el("b", { textContent: g.name }), el("br"), el("small", { textContent: "by " + g.profiles.name })),
+      el("span", { className: "end" }, action)));
+  }));
 }
 
-let peer = null; // the person you're messaging
-async function direct() {
-  if (!peer) {
-    const people = await run(db.from("profiles").select().in("role", ["member", "admin"]).neq("id", me.id).order("name"));
-    const ok = (await myFriends()).filter(f => f.accepted).flatMap(f => [f.requester, f.addressee]);
-    app.replaceChildren(el("p", { textContent: "Message your friends (add them under Me, Members). Reported messages are shown to admins." }),
-      ...people.filter(u => ok.includes(u.id)).map(u => btn(u.name, () => { peer = u; start(); })));
-    return;
-  }
+async function room() {
+  const mine = turn, g = group, boss = g.owner === me.id || me.role === "admin";
+  const people = await run(db.from("group_members").select("user_id, profiles(name)").eq("group_id", g.id));
+  if (mine !== turn) return;
   const box = el("div");
-  const text = el("input", { placeholder: "Message", maxLength: 500, required: true });
-  const form = el("form", {}, text, el("button", { className: "main", textContent: "Send" }));
+  const text = el("input", { placeholder: "Message…", maxLength: 500, required: true });
+  const form = el("form", { className: "send" }, text, el("button", { className: "main", textContent: "Send" }));
   const load = async () => {
-    const list = await run(db.from("dms").select()
-      .or(`and(sender.eq.${me.id},recipient.eq.${peer.id}),and(sender.eq.${peer.id},recipient.eq.${me.id})`)
-      .order("id", { ascending: false }).limit(50));
+    const list = await run(db.from("group_messages").select("*, profiles(name)").eq("group_id", g.id).order("id", { ascending: false }).limit(50));
     box.replaceChildren(...list.reverse().map(m => {
-      const mine = m.sender === me.id;
-      const row = el("article", { className: mine ? "bubble mine" : "bubble" }, el("b", { textContent: (mine ? "You" : peer.name) + ": " }), m.body + " ");
-      if (!mine) row.append(btn("Report", async () => { await run(db.rpc("flag_dm", { msg: m.id })); alert("Sent to the admins."); }));
-      else if (!m.flagged) row.append(btn("Delete", async () => { await run(db.from("dms").delete().eq("id", m.id)); load(); }));
+      const own = m.author === me.id;
+      const row = el("article", { className: own ? "bubble mine" : "bubble" }, el("b", { textContent: own ? "" : m.profiles.name + ": " }), m.body + " ");
+      if (!own) row.append(btn("Report", async () => { await run(db.rpc("flag_group_msg", { msg: m.id })); alert("Sent to the admins."); }));
+      if ((own && !m.flagged) || me.role === "admin") row.append(btn("Delete", async () => { await run(db.from("group_messages").delete().eq("id", m.id)); load(); }));
       return row;
     }));
   };
   form.onsubmit = async ev => {
     ev.preventDefault();
-    const { error } = await db.from("dms").insert({ recipient: peer.id, body: text.value });
-    if (error) return alert("Message not sent. One of you may have blocked the other.");
+    await run(db.from("group_messages").insert({ group_id: g.id, body: text.value }));
     text.value = "";
     load();
   };
-  const blocked = (await run(db.from("blocks").select().eq("blocked", peer.id))).length;
-  app.replaceChildren(el("p", {}, el("b", { textContent: peer.name + " " }),
-    btn(blocked ? "Unblock" : "Block", async () => {
-      await run(blocked ? db.from("blocks").delete().eq("blocked", peer.id) : db.from("blocks").insert({ blocked: peer.id }));
-      start();
-    })), box, form);
-  db.channel("dms").on("postgres_changes", { event: "*", schema: "public", table: "dms" }, load).subscribe();
+  const leave = id => async () => { await run(db.from("group_members").delete().match({ group_id: g.id, user_id: id })); if (id === me.id) group = null; start(); };
+  const info = el("details", {}, el("summary", { textContent: `${people.length} members` }),
+    ...people.map(x => el("p", {}, x.profiles.name + " ", boss && x.user_id !== me.id ? btn("Remove", leave(x.user_id)) : "")),
+    g.owner === me.id ? "" : btn("Leave group", leave(me.id)),
+    boss ? btn("Delete group", async () => { if (confirm("Delete this group?")) { await run(db.from("groups").delete().eq("id", g.id)); group = null; start(); } }) : "");
+  app.replaceChildren(el("div", { className: "head" }, btn("←", () => { group = null; start(); }), el("b", { textContent: g.name })), info, box, form);
+  db.channel("group").on("postgres_changes", { event: "*", schema: "public", table: "group_messages" }, load).subscribe();
   await load();
+  form.scrollIntoView({ block: "end" });
 }
 
 async function members() {
