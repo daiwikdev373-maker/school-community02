@@ -59,6 +59,10 @@ img.face,article img.face{width:32px;height:32px;margin:0;border-radius:50%;obje
 .time{font-size:11px;margin-left:6px}
 .clip{cursor:pointer;align-self:center;font-size:20px}
 .clip input{width:90px;font-size:11px;margin:0;padding:2px}
+h3{font-size:14px;margin:16px 0 0}
+.head .end button{font-size:13px;padding:6px 14px}
+.tools{text-align:right}
+.tools summary{list-style:none;padding:0;color:var(--soft)}
 </style>
 </head>
 <body>
@@ -95,7 +99,7 @@ const cache = new Map();
 function pic(path, bucket = "photos") {
   if (/\.(mp4|webm|mov)$/.test(path)) {
     const v = el("video", { controls: true, playsInline: true, preload: "metadata" });
-    run(db.storage.from(bucket).createSignedUrl(path, 3600)).then(d => v.src = d.signedUrl);
+    run(db.storage.from(bucket).createSignedUrl(path, 3600)).then(d => v.src = d.signedUrl + "#t=0.1");
     return v;
   }
   const img = el("img", { alt: "Photo", loading: "lazy" });
@@ -193,10 +197,10 @@ function friendButton(id, rows) {
   const done = async query => { await run(query); start(); };
   if (!f) return btn("Add friend", () => done(db.from("friends").insert({ addressee: id })));
   const remove = () => db.from("friends").delete().match({ requester: f.requester, addressee: f.addressee });
-  if (f.accepted) return btn("Friends ✓ (remove)", () => confirm("Remove friend?") && done(remove()));
+  if (f.accepted) return btn("✓ Friends", () => confirm("Remove friend?") && done(remove()));
   if (f.requester === me.id) return btn("Requested (cancel)", () => done(remove()));
-  return el("span", {}, btn("Accept", () => done(db.from("friends").update({ accepted: true }).match({ requester: id, addressee: me.id })), "main"), " ",
-    btn("Decline", () => done(remove())));
+  return el("span", {}, btn("Confirm", () => done(db.from("friends").update({ accepted: true }).match({ requester: id, addressee: me.id })), "main"), " ",
+    btn("Delete", () => done(remove())));
 }
 const myFriends = () => run(db.from("friends").select());
 
@@ -221,6 +225,7 @@ async function posts() {
     const rows = await myFriends();
     if (mine !== turn) return;
     const head = el("article", {}, el("div", { className: "head" }, avatar(u), el("b", { textContent: u.name })));
+    if (who === me.id) head.append(el("p", { textContent: rows.filter(f => f.accepted).length + " friends" }));
     if (who === me.id) {
       const dp = el("input", { type: "file", accept: "image/*" });
       dp.onchange = async () => {
@@ -287,9 +292,11 @@ async function posts() {
   }
 
   for (const p of list) {
-    const face = avatar(p.profiles);
+    const official = ["announcement", "event"].includes(p.kind);
+    const by = official ? { name: "School" } : p.profiles;
+    const face = avatar(by);
     const card = el("article", { className: p.kind },
-      el("div", { className: "head" }, face, btn(p.profiles.name, () => { who = p.author; tab = "👤 Me"; start(); }),
+      el("div", { className: "head" }, face, btn(by.name, () => { if (official) return; who = p.author; tab = "👤 Me"; start(); }),
         el("small", { textContent: new Date(p.created_at).toLocaleDateString() })));
     if (p.photo) card.append(pic(p.photo));
     const toggle = (table, rows, on, off) => {
@@ -313,7 +320,7 @@ async function posts() {
     const remove = (table, id) => btn("Delete", async () => {
       if (confirm("Delete this?")) { await run(db.from(table).delete().eq("id", id)); start(); }
     });
-    card.append(el("p", {}, el("b", { textContent: p.profiles.name + " " }), p.body));
+    card.append(el("p", {}, el("b", { textContent: by.name + " " }), p.body));
     if (p.event_date) card.append(el("p", { textContent: "📅 " + p.event_date }));
     if (p.link) card.append(el("p", {}, el("a", { href: p.link, textContent: "Open link", target: "_blank", rel: "noopener noreferrer" })));
     if (p.author === me.id || me.role === "admin") card.append(remove("posts", p.id));
@@ -454,19 +461,33 @@ async function direct() {
 }
 
 async function members() {
-  const list = await run(db.from("profiles").select().order("name"));
-  const rows = await myFriends();
-  const asks = u => rows.some(f => f.requester === u.id && !f.accepted);
-  list.sort((a, b) => asks(b) - asks(a));
-  app.replaceChildren(...list.map(u => {
-    const card = el("article", {}, el("div", { className: "head" }, avatar(u), el("b", { textContent: u.name }), el("small", { textContent: u.role })));
-    if (u.id !== me.id && ["member", "admin"].includes(u.role)) card.append(friendButton(u.id, rows));
-    if (me.role === "admin" && u.id !== me.id && u.role !== "admin") {
-      const set = role => async () => { await run(db.from("profiles").update({ role }).eq("id", u.id)); start(); };
-      card.append(el("p", {}, btn("Approve", set("member")), " ", btn("Ban", set("banned"))));
+  const mine = turn;
+  const [list, rows] = await Promise.all([run(db.from("profiles").select().order("name")), myFriends()]);
+  if (mine !== turn) return;
+  const link = u => rows.find(f => f.requester === u.id || f.addressee === u.id);
+  const row = u => {
+    const name = btn(u.name, () => { who = u.id; tab = "👤 Me"; start(); });
+    const end = el("span", { className: "end" });
+    if (["member", "admin"].includes(u.role)) end.append(friendButton(u.id, rows));
+    const line = el("article", {}, el("div", { className: "head" }, avatar(u), name, end));
+    if (me.role === "admin" && u.role !== "admin") {
+      const set = role => async () => {
+        if (role === "banned" && !confirm(`Ban ${u.name}?`)) return;
+        await run(db.from("profiles").update({ role }).eq("id", u.id)); start();
+      };
+      line.append(el("details", { className: "tools" }, el("summary", { textContent: "⋯" }),
+        u.role === "member" ? btn("Ban", set("banned")) : btn(u.role === "banned" ? "Unban" : "Approve", set("member"))));
     }
-    return card;
-  }));
+    return line;
+  };
+  const others = list.filter(u => u.id !== me.id && (u.role !== "banned" || me.role === "admin"));
+  const groups = [
+    ["Friend requests", others.filter(u => link(u) && !link(u).accepted && link(u).addressee === me.id)],
+    ["Your friends", others.filter(u => link(u)?.accepted)],
+    ["People at school", others.filter(u => !link(u) || (!link(u).accepted && link(u).requester === me.id))]
+  ];
+  app.replaceChildren(...groups.filter(g => g[1].length).flatMap(([title, people]) =>
+    [el("h3", { textContent: `${title} (${people.length})` }), ...people.map(row)]));
 }
 
 start();
