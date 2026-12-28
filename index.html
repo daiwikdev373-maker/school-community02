@@ -76,6 +76,9 @@ h3{font-size:14px;margin:16px 0 0}
 .reels video{width:100%;height:100%;max-height:none;margin:0;object-fit:contain;border-radius:0}
 .info{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:12px;color:#fff;background:linear-gradient(transparent,#000b)}
 .info button{margin-left:auto;background:#fff}
+video.preview{max-height:45vh}
+select{font:inherit;padding:8px;border-radius:12px;border:1px solid var(--line)}
+.info{flex-wrap:wrap}
 </style>
 </head>
 <body>
@@ -123,7 +126,7 @@ function pic(path, bucket = "photos") {
 async function upload(file, bucket = "photos", folder = me.id) {
   if (file.type.startsWith("video/")) {
     const ext = { "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov" }[file.type];
-    if (!ext || file.size > 10485760) { alert("Use an MP4, WebM or MOV video under 10 MB."); throw new Error("video"); }
+    if (!ext || file.size > 20971520) { alert("Use an MP4, WebM or MOV video under 20 MB."); throw new Error("video"); }
     const path = `${folder}/${crypto.randomUUID()}.${ext}`;
     await run(db.storage.from(bucket).upload(path, file, { contentType: file.type }));
     return path;
@@ -143,6 +146,7 @@ const loader = () => el("div", { className: "loader", ariaLabel: "Loading" }, el
 
 async function start() {
   turn++;
+  stopCam();
   const { data: { session } } = await db.auth.getSession();
   if (session) sessionStorage.setItem("place", JSON.stringify({ tab, who, peer, group }));
   else sessionStorage.removeItem("place");
@@ -486,17 +490,110 @@ async function direct() {
   form.scrollIntoView({ block: "end" });
 }
 
+// friend button that doesn't reload the reels
+function follow(id, rows) {
+  let f = rows.find(x => x.requester === id || x.addressee === id);
+  const label = () => !f ? "+ Add friend" : f.accepted ? "✓ Friends" : f.requester === me.id ? "Requested" : "Accept";
+  const b = btn(label(), async () => {
+    if (!f) { await run(db.from("friends").insert({ addressee: id })); f = rows[rows.push({ requester: me.id, addressee: id }) - 1]; }
+    else if (!f.accepted && f.addressee === me.id) { await run(db.from("friends").update({ accepted: true }).match({ requester: id, addressee: me.id })); f.accepted = true; }
+    b.textContent = label();
+  });
+  return b;
+}
+
+let stopCam = () => {};
+function editor() {
+  stopCam();
+  let clip = null;
+  const view = el("video", { controls: true, playsInline: true, className: "preview" });
+  const use = blob => { clip = blob; view.srcObject = null; view.muted = false; view.controls = true; view.src = URL.createObjectURL(blob); };
+  const pick = el("input", { type: "file", accept: "video/*", onchange: () => use(pick.files[0]) });
+  const rec = btn("⏺ Record", async () => {
+    if (rec.stop) return rec.stop();
+    let cam;
+    try { cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true }); }
+    catch { return alert("Allow camera and microphone access to record."); }
+    const r = new MediaRecorder(cam), parts = [];
+    r.ondataavailable = e => parts.push(e.data);
+    r.onstop = () => { cam.getTracks().forEach(t => t.stop()); use(new Blob(parts, { type: r.mimeType })); rec.textContent = "⏺ Record again"; rec.stop = null; };
+    view.srcObject = cam; view.muted = true; view.controls = false; view.play();
+    r.start();
+    const timer = setTimeout(() => rec.stop?.(), 60000);
+    rec.stop = () => { clearTimeout(timer); if (r.state !== "inactive") r.stop(); };
+    stopCam = () => { rec.stop?.(); cam.getTracks().forEach(t => t.stop()); };
+    rec.textContent = "⏹ Stop";
+  });
+  const from = el("input", { type: "number", min: 0, value: 0 }), to = el("input", { type: "number", min: 1, value: 60 });
+  const look = el("select", {}, ...[["Normal", "none"], ["Bright", "brightness(1.2) saturate(1.3)"], ["Black & white", "grayscale(1)"], ["Warm", "sepia(0.4) saturate(1.4)"]]
+    .map(([t, v]) => el("option", { textContent: t, value: v })));
+  const words = el("input", { placeholder: "Text on video", maxLength: 40 });
+  const song = el("input", { type: "file", accept: "audio/*" });
+  const caption = el("input", { placeholder: "Caption", maxLength: 200 });
+  const share = btn("Share reel", async () => {
+    if (!clip) return alert("Record or choose a video first.");
+    stopCam();
+    share.disabled = true; share.textContent = "Making your reel… keep this screen open";
+    const ac = new AudioContext();
+    try {
+      const file = await render(ac, clip, +from.value, Math.min(+to.value, +from.value + 60), look.value, words.value, song.files[0]);
+      await run(db.from("posts").insert({ kind: "reel", body: caption.value || "🎬", photo: await upload(file) }));
+      start();
+    } catch (e) {
+      alert("Couldn't make the reel. Try a shorter clip or another browser.");
+      share.disabled = false; share.textContent = "Share reel";
+    } finally { ac.close(); }
+  }, "main");
+  app.replaceChildren(btn("← Back", () => start()), view, rec, " or ", pick,
+    el("p", {}, "Trim: from ", from, " to ", to, " seconds"), el("p", {}, "Filter ", look), words,
+    el("p", {}, "Music (only songs you're allowed to use) ", song), caption, share);
+}
+
+// plays the clip once onto a canvas and records the edited result
+async function render(ac, clip, from, to, look, words, song) {
+  const v = el("video", { src: URL.createObjectURL(clip), playsInline: true, preload: "auto" });
+  await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = no; });
+  if (from) await new Promise(ok => { v.onseeked = ok; v.currentTime = from; });
+  const k = Math.min(1, 960 / Math.max(v.videoWidth, v.videoHeight));
+  const c = el("canvas", { width: Math.round(v.videoWidth * k), height: Math.round(v.videoHeight * k) }), g = c.getContext("2d");
+  const out = ac.createMediaStreamDestination();
+  const voice = ac.createGain();
+  voice.gain.value = song ? 0.3 : 1;
+  ac.createMediaElementSource(v).connect(voice).connect(out);
+  const music = song && new Audio(URL.createObjectURL(song));
+  if (music) { music.loop = true; ac.createMediaElementSource(music).connect(out); }
+  const stream = c.captureStream(30);
+  out.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  const type = MediaRecorder.isTypeSupported("video/mp4") ? "video/mp4" : "video/webm";
+  const r = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 1500000 }), parts = [];
+  r.ondataavailable = e => parts.push(e.data);
+  const done = new Promise(ok => r.onstop = ok);
+  await ac.resume();
+  await v.play();
+  music?.play();
+  r.start();
+  const draw = () => {
+    g.filter = look;
+    g.drawImage(v, 0, 0, c.width, c.height);
+    g.filter = "none";
+    g.font = `bold ${c.width / 14}px sans-serif`;
+    g.textAlign = "center"; g.fillStyle = "#fff"; g.strokeStyle = "#000"; g.lineWidth = 4;
+    g.strokeText(words, c.width / 2, c.height * 0.75);
+    g.fillText(words, c.width / 2, c.height * 0.75);
+    if (v.ended || v.currentTime >= to) { v.pause(); music?.pause(); r.stop(); }
+    else requestAnimationFrame(draw);
+  };
+  draw();
+  await done;
+  return new File(parts, "reel", { type });
+}
+
 async function reels() {
   const mine = turn;
   const list = await run(db.from("posts").select("*, profiles!posts_author_fkey(name,avatar), likes(user_id)")
-    .neq("kind", "story").or("photo.like.%.mp4,photo.like.%.webm,photo.like.%.mov").order("created_at", { ascending: false }).limit(10));
+    .eq("kind", "reel").order("created_at", { ascending: false }).limit(10));
+  const rows = await myFriends();
   if (mine !== turn) return;
-  const file = el("input", { type: "file", accept: "video/mp4,video/webm,video/quicktime", hidden: true });
-  file.onchange = async () => {
-    app.replaceChildren(loader());
-    try { await run(db.from("posts").insert({ kind: "post", body: "🎬", photo: await upload(file.files[0]) })); }
-    finally { start(); }
-  };
   const feed = el("div", { className: "reels" });
   const watch = new IntersectionObserver(entries => entries.forEach(async e => {
     const v = e.target;
@@ -517,9 +614,9 @@ async function reels() {
       heart.disabled = false;
     });
     feed.append(el("section", {}, v, el("div", { className: "info" }, avatar(p.profiles),
-      el("b", { textContent: p.profiles.name }), el("span", { textContent: p.body === "🎬" ? "" : p.body }), heart)));
+      el("b", { textContent: p.profiles.name }), el("span", { textContent: p.body === "🎬" ? "" : p.body }), p.author === me.id ? "" : follow(p.author, rows), heart)));
   }
-  app.replaceChildren(btn("➕ Post a reel", () => file.click()), file,
+  app.replaceChildren(btn("➕ Create reel", editor, "main"),
     list.length ? feed : el("p", { textContent: "No reels yet. Post the first one!" }),
     list.length ? el("small", { textContent: "Swipe up for more. Tap a video for sound." }) : "");
 }
