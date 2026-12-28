@@ -63,12 +63,25 @@ h3{font-size:14px;margin:16px 0 0}
 .head .end button{font-size:13px;padding:6px 14px}
 .tools{text-align:right}
 .tools summary{list-style:none;padding:0;color:var(--soft)}
+.loader{display:flex;justify-content:center;gap:8px;padding:48px}
+.loader i{width:14px;height:14px;border-radius:50%;background:linear-gradient(45deg,#f9a825,#d6246e,#7b2ff7);animation:hop .7s ease-in-out infinite alternate}
+.loader i:nth-child(2){animation-delay:.15s}.loader i:nth-child(3){animation-delay:.3s}
+@keyframes hop{to{transform:translateY(-16px)}}
+.chat{display:flex;align-items:center;gap:12px;cursor:pointer}
+.chat div{flex:1;min-width:0}
+.chat div small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat .face,article.chat img.face{width:48px;height:48px;flex:none}
+.reels{height:calc(100dvh - 230px - var(--lift));overflow-y:auto;scroll-snap-type:y mandatory;margin-top:8px}
+.reels section{height:100%;scroll-snap-align:start;position:relative;background:#000;border-radius:16px;overflow:hidden}
+.reels video{width:100%;height:100%;max-height:none;margin:0;object-fit:contain;border-radius:0}
+.info{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:12px;color:#fff;background:linear-gradient(transparent,#000b)}
+.info button{margin-left:auto;background:#fff}
 </style>
 </head>
 <body>
 <header><h1 id="school">Our School Hangout</h1></header>
 <nav id="nav"></nav>
-<main id="app">Loading…</main>
+<main id="app"><div class="loader"><i></i><i></i><i></i></div></main>
 <div id="bar"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="config.js"></script>
@@ -126,9 +139,13 @@ async function upload(file, bucket = "photos", folder = me.id) {
 }
 let who = null; // whose profile is open
 
+const loader = () => el("div", { className: "loader", ariaLabel: "Loading" }, el("i"), el("i"), el("i"));
+
 async function start() {
   turn++;
   const { data: { session } } = await db.auth.getSession();
+  if (session) sessionStorage.setItem("place", JSON.stringify({ tab, who, peer, group }));
+  else sessionStorage.removeItem("place");
   nav.replaceChildren();
   const bar = document.getElementById("bar");
   bar.replaceChildren();
@@ -136,7 +153,7 @@ async function start() {
   if (!session) return login();
   if (me?.id !== session.user.id || !["member", "admin"].includes(me.role))
     me = await run(db.from("profiles").select().eq("id", session.user.id).single());
-  const out = btn("Log out", async () => { await db.auth.signOut(); start(); });
+  const out = btn("Log out", async () => { await db.auth.signOut(); tab = "💬 Hangout"; who = peer = group = null; start(); });
   if (me.role === "pending" || me.role === "banned") {
     nav.append(out);
     app.replaceChildren(el("p", { textContent: me.role === "pending"
@@ -149,10 +166,11 @@ async function start() {
   const profile = ["👤 Me", "🔖 Saved", "Members", "Reports"];
   const main = spaces.includes(tab) ? "home" : profile.includes(tab) ? "me" : tab;
   const item = (key, t, label) => { const x = go(t, label); x.className = main === key ? "on" : ""; return x; };
-  bar.append(item("home", "💬 Hangout", "🏠 Home"), item("🗨️ Chat", "🗨️ Chat"), item("✉️ Direct", "✉️ Direct"), item("me", "👤 Me", "👤 Me"));
+  bar.append(item("home", "💬 Hangout", "🏠 Home"), item("🎬 Reels", "🎬 Reels"), item("🗨️ Chat", "🗨️ Chat"), item("✉️ Direct", "✉️ Direct"), item("me", "👤 Me", "👤 Me"));
   if (main === "home") nav.append(...spaces.map(t => go(t)));
   if (main === "me") nav.append(go("👤 Me", "My posts"), go("🔖 Saved"), go("Members"), ...(me.role === "admin" ? [go("Reports")] : []), out);
-  app.replaceChildren(el("p", { textContent: "Loading…" }));
+  app.replaceChildren(loader());
+  if (tab === "🎬 Reels") return reels();
   if (tab === "Members") return members();
   if (tab === "🗨️ Chat") return group ? room() : groups();
   if (tab === "✉️ Direct") return direct();
@@ -419,11 +437,19 @@ let peer = null; // the friend you're messaging
 async function direct() {
   const mine = turn, friend = peer;
   if (!friend) {
-    const people = await run(db.from("profiles").select().in("role", ["member", "admin"]).neq("id", me.id).order("name"));
-    const ok = (await myFriends()).filter(f => f.accepted).flatMap(f => [f.requester, f.addressee]);
+    const [people, links, recent] = await Promise.all([
+      run(db.from("profiles").select().in("role", ["member", "admin"]).neq("id", me.id).order("name")),
+      myFriends(),
+      run(db.from("dms").select().order("id", { ascending: false }).limit(200))]);
     if (mine !== turn) return;
-    app.replaceChildren(el("p", { textContent: "Message your friends (add them under Me, Members). Reported messages are shown to admins." }),
-      ...people.filter(u => ok.includes(u.id)).map(u => btn(u.name, () => { peer = u; start(); })));
+    const ok = links.filter(f => f.accepted).flatMap(f => [f.requester, f.addressee]);
+    const lastWith = u => recent.find(m => (m.sender === me.id && m.recipient === u.id) || (m.sender === u.id && m.recipient === me.id));
+    const chats = people.filter(u => ok.includes(u.id)).map(u => ({ u, m: lastWith(u) })).sort((a, b) => (b.m?.id || 0) - (a.m?.id || 0));
+    app.replaceChildren(...chats.map(({ u, m }) => el("article", { className: "chat", onclick: () => { peer = u; start(); } },
+      avatar(u),
+      el("div", {}, el("b", { textContent: u.name }), el("small", { textContent: m ? (m.sender === me.id ? "You: " : "") + m.body : "Tap to say hi 👋" })),
+      m ? stamp(m.created_at) : "")));
+    if (!chats.length) app.append(el("p", { textContent: "Add friends under Me → Members to start chatting." }));
     return;
   }
   const box = el("div");
@@ -450,7 +476,7 @@ async function direct() {
   };
   const blocked = (await run(db.from("blocks").select().eq("blocked", friend.id))).length;
   if (mine !== turn) return;
-  app.replaceChildren(el("div", { className: "head" }, btn("←", () => { peer = null; start(); }), el("b", { textContent: friend.name }),
+  app.replaceChildren(el("div", { className: "head" }, btn("←", () => { peer = null; start(); }), avatar(friend), el("b", { textContent: friend.name }),
     btn(blocked ? "Unblock" : "Block", async () => {
       await run(blocked ? db.from("blocks").delete().eq("blocked", friend.id) : db.from("blocks").insert({ blocked: friend.id }));
       start();
@@ -458,6 +484,44 @@ async function direct() {
   db.channel("dms").on("postgres_changes", { event: "*", schema: "public", table: "dms" }, load).subscribe();
   await load();
   form.scrollIntoView({ block: "end" });
+}
+
+async function reels() {
+  const mine = turn;
+  const list = await run(db.from("posts").select("*, profiles!posts_author_fkey(name,avatar), likes(user_id)")
+    .neq("kind", "story").or("photo.like.%.mp4,photo.like.%.webm,photo.like.%.mov").order("created_at", { ascending: false }).limit(10));
+  if (mine !== turn) return;
+  const file = el("input", { type: "file", accept: "video/mp4,video/webm,video/quicktime", hidden: true });
+  file.onchange = async () => {
+    app.replaceChildren(loader());
+    try { await run(db.from("posts").insert({ kind: "post", body: "🎬", photo: await upload(file.files[0]) })); }
+    finally { start(); }
+  };
+  const feed = el("div", { className: "reels" });
+  const watch = new IntersectionObserver(entries => entries.forEach(async e => {
+    const v = e.target;
+    if (!e.isIntersecting) return v.pause();
+    if (!v.src) v.src = (await run(db.storage.from("photos").createSignedUrl(v.dataset.path, 3600))).signedUrl;
+    v.play().catch(() => {});
+  }), { threshold: 0.6 });
+  for (const p of list) {
+    const v = el("video", { loop: true, muted: true, playsInline: true, onclick: () => v.muted = !v.muted });
+    v.dataset.path = p.photo;
+    watch.observe(v);
+    let liked = p.likes.some(l => l.user_id === me.id), count = p.likes.length;
+    const heart = btn((liked ? "❤️ " : "🤍 ") + count, async () => {
+      heart.disabled = true;
+      await run(liked ? db.from("likes").delete().match({ post_id: p.id, user_id: me.id }) : db.from("likes").insert({ post_id: p.id }));
+      liked = !liked; count += liked ? 1 : -1;
+      heart.textContent = (liked ? "❤️ " : "🤍 ") + count;
+      heart.disabled = false;
+    });
+    feed.append(el("section", {}, v, el("div", { className: "info" }, avatar(p.profiles),
+      el("b", { textContent: p.profiles.name }), el("span", { textContent: p.body === "🎬" ? "" : p.body }), heart)));
+  }
+  app.replaceChildren(btn("➕ Post a reel", () => file.click()), file,
+    list.length ? feed : el("p", { textContent: "No reels yet. Post the first one!" }),
+    list.length ? el("small", { textContent: "Swipe up for more. Tap a video for sound." }) : "");
 }
 
 async function members() {
@@ -490,6 +554,7 @@ async function members() {
     [el("h3", { textContent: `${title} (${people.length})` }), ...people.map(row)]));
 }
 
+try { ({ tab = tab, who, peer, group } = JSON.parse(sessionStorage.getItem("place")) || {}); } catch {}
 start();
 </script>
 </body>
